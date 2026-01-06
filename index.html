@@ -1,0 +1,483 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Ultimate Aim Trainer – Exponential Difficulty</title>
+<style>
+  body {
+    margin: 0;
+    background: #111;
+    color: #eee;
+    font-family: Arial, sans-serif;
+    text-align: center;
+    user-select: none;
+  }
+
+  h1 { margin-top: 15px; }
+
+  #top-bar { margin-top: 5px; font-size: 14px; }
+
+  #game-area {
+    margin: 10px auto;
+    width: 800px;
+    height: 500px;
+    background: #222;
+    border: 2px solid #444;
+    position: relative;
+    overflow: hidden;
+    cursor: none;
+  }
+
+  .target {
+    position: absolute;
+    border-radius: 50%;
+    pointer-events: auto;
+  }
+
+  #hud { margin-top: 5px; font-size: 14px; }
+  #hud span { margin: 0 6px; }
+
+  #message { margin-top: 8px; min-height: 22px; }
+
+  button {
+    margin-top: 8px;
+    padding: 7px 16px;
+    background: #1e90ff;
+    border: none;
+    color: white;
+    font-size: 14px;
+    border-radius: 4px;
+    cursor: pointer;
+  }
+
+  button:hover { background: #0b70d1; }
+
+  #controls { margin-top: 8px; font-size: 13px; }
+  select, input[type="checkbox"], input[type="range"] { margin-left: 4px; }
+
+  #crosshair {
+    position: absolute;
+    pointer-events: none;
+    width: 40px;
+    height: 40px;
+    transform: translate(-50%, -50%);
+  }
+</style>
+</head>
+<body>
+
+<h1>Ultimate Aim Trainer – Exponential Difficulty</h1>
+
+<div id="top-bar">
+  Mode:
+  <select id="mode">
+    <option value="normal">Normal</option>
+    <option value="hardcore">Hardcore</option>
+    <option value="insane">Insane</option>
+  </select>
+</div>
+
+<div id="controls">
+  Crosshair color:
+  <select id="crosshair-color">
+    <option value="#00ff00">Green</option>
+    <option value="#ff0000">Red</option>
+    <option value="#00bfff">Cyan</option>
+    <option value="#ffff00">Yellow</option>
+    <option value="#ffffff">White</option>
+  </select>
+  Size:
+  <input type="range" id="crosshair-size" min="15" max="50" value="30">
+</div>
+
+<div id="hud">
+  <span>Level: <span id="level">1</span> / 20</span> |
+  <span>Time: <span id="time">0</span>s</span> |
+  <span>Hits: <span id="hits">0</span> / <span id="needed">0</span></span> |
+  <span>Misses: <span id="misses">0</span> / <span id="miss-limit">0</span></span> |
+  <span>Accuracy: <span id="accuracy">0</span>%</span> |
+  <span>Rank: <span id="rank">-</span></span>
+</div>
+
+<div id="game-area">
+  <canvas id="crosshair"></canvas>
+</div>
+
+<div id="message"></div>
+
+<button id="start">Start Game</button>
+<button id="next" style="display:none;">Next Level</button>
+<button id="restart" style="display:none;">Restart</button>
+
+<script>
+/* DOM references */
+const gameArea = document.getElementById("game-area");
+const levelSpan = document.getElementById("level");
+const timeSpan = document.getElementById("time");
+const hitsSpan = document.getElementById("hits");
+const neededSpan = document.getElementById("needed");
+const missesSpan = document.getElementById("misses");
+const missLimitSpan = document.getElementById("miss-limit");
+const accuracySpan = document.getElementById("accuracy");
+const rankSpan = document.getElementById("rank");
+const message = document.getElementById("message");
+
+const startBtn = document.getElementById("start");
+const nextBtn = document.getElementById("next");
+const restartBtn = document.getElementById("restart");
+const modeSelect = document.getElementById("mode");
+const crosshairColorSelect = document.getElementById("crosshair-color");
+const crosshairSizeRange = document.getElementById("crosshair-size");
+
+const crosshairCanvas = document.getElementById("crosshair");
+const chCtx = crosshairCanvas.getContext("2d");
+
+/* Game state */
+let level = 1;
+let hits = 0;
+let neededHits = 0;
+let misses = 0;
+let missLimit = 0;
+let timeLeft = 0;
+let spawnRate = 0;
+let targetSize = 0;
+let targetSpeed = 0;
+let timer = null;
+let spawnTimer = null;
+let running = false;
+let totalShots = 0;
+
+/* Sounds */
+const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+
+function playBeep(freq, dur, type="square", vol=0.2) {
+  const osc = audioCtx.createOscillator();
+  const gain = audioCtx.createGain();
+  osc.type = type;
+  osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
+  gain.gain.setValueAtTime(vol, audioCtx.currentTime);
+  osc.connect(gain);
+  gain.connect(audioCtx.destination);
+  osc.start();
+  osc.stop(audioCtx.currentTime + dur);
+}
+
+function playHitSound(headshot=false) {
+  if (headshot) {
+    playBeep(900, 0.06, "square", 0.3);
+    setTimeout(() => playBeep(1200, 0.06, "square", 0.25), 50);
+  } else {
+    playBeep(700, 0.05, "square", 0.2);
+  }
+}
+
+function playMissSound() {
+  playBeep(200, 0.12, "sawtooth", 0.25);
+}
+
+/* EXPONENTIAL LEVEL CONFIG */
+function levelConfig(lvl, mode) {
+
+  // Base exponential curves
+  let time = 20 * Math.pow(0.93, lvl);
+  let needed = Math.round(6 * Math.pow(1.12, lvl));
+  let spawn = Math.max(120, 1100 * Math.pow(0.92, lvl));
+  let size = Math.max(18, 55 * Math.pow(0.94, lvl));
+  let speed = 0.4 * Math.pow(1.12, lvl);
+
+  // Mode adjustments
+  if (mode === "hardcore") {
+    time = Math.max(5, time - 3);
+    missLimit = 1;
+  } else {
+    missLimit = Math.max(2, 10 - Math.floor(lvl / 2));
+  }
+
+  if (mode === "insane") {
+    time *= 0.85;
+    needed = Math.round(needed * 1.25);
+    spawn *= 1.15;
+    size *= 0.85;
+    speed *= 1.35;
+    missLimit = 0;
+  }
+
+  return { time, needed, size, spawn, missLimit, speed };
+}
+
+/* Crosshair */
+function drawCrosshair(x, y) {
+  const size = parseInt(crosshairSizeRange.value, 10);
+  const color = crosshairColorSelect.value;
+
+  crosshairCanvas.width = size * 2;
+  crosshairCanvas.height = size * 2;
+  crosshairCanvas.style.left = x + "px";
+  crosshairCanvas.style.top = y + "px";
+
+  chCtx.clearRect(0, 0, crosshairCanvas.width, crosshairCanvas.height);
+  chCtx.strokeStyle = color;
+  chCtx.lineWidth = 2;
+
+  const cx = size;
+  const cy = size;
+  const gap = size * 0.3;
+  const lineLen = size * 0.8;
+
+  // horizontal
+  chCtx.beginPath();
+  chCtx.moveTo(cx - lineLen, cy);
+  chCtx.lineTo(cx - gap, cy);
+  chCtx.moveTo(cx + gap, cy);
+  chCtx.lineTo(cx + lineLen, cy);
+  chCtx.stroke();
+
+  // vertical
+  chCtx.beginPath();
+  chCtx.moveTo(cx, cy - lineLen);
+  chCtx.lineTo(cx, cy - gap);
+  chCtx.moveTo(cx, cy + gap);
+  chCtx.lineTo(cx, cy + lineLen);
+  chCtx.stroke();
+
+  // center dot
+  chCtx.beginPath();
+  chCtx.arc(cx, cy, 2.5, 0, Math.PI * 2);
+  chCtx.fillStyle = color;
+  chCtx.fill();
+}
+
+/* Accuracy + rank */
+function updateAccuracyAndRank() {
+  let accuracy = totalShots > 0 ? Math.round((hits / totalShots) * 100) : 0;
+  accuracySpan.textContent = accuracy;
+
+  let rank = "C";
+  if (accuracy >= 95 && misses === 0) rank = "S+";
+  else if (accuracy >= 90) rank = "S";
+  else if (accuracy >= 80) rank = "A";
+  else if (accuracy >= 65) rank = "B";
+
+  rankSpan.textContent = rank;
+}
+
+/* Start level */
+function startLevel() {
+  running = true;
+  message.textContent = "";
+  nextBtn.style.display = "none";
+  restartBtn.style.display = "none";
+
+  const cfg = levelConfig(level, modeSelect.value);
+
+  timeLeft = Math.round(cfg.time);
+  neededHits = cfg.needed;
+  targetSize = cfg.size;
+  spawnRate = cfg.spawn;
+  missLimit = cfg.missLimit;
+  targetSpeed = cfg.speed;
+
+  hits = 0;
+  misses = 0;
+  totalShots = 0;
+
+  levelSpan.textContent = level;
+  timeSpan.textContent = timeLeft;
+  hitsSpan.textContent = hits;
+  neededSpan.textContent = neededHits;
+  missesSpan.textContent = misses;
+  missLimitSpan.textContent = missLimit;
+  accuracySpan.textContent = 0;
+  rankSpan.textContent = "-";
+
+  clearTimers();
+  gameArea.innerHTML = "";
+  gameArea.appendChild(crosshairCanvas);
+
+  timer = setInterval(() => {
+    timeLeft--;
+    timeSpan.textContent = timeLeft;
+    if (timeLeft <= 0) endLevel(false, "Time's up.");
+  }, 1000);
+
+  spawnTimer = setInterval(spawnTarget, spawnRate);
+}
+
+/* Clear timers */
+function clearTimers() {
+  clearInterval(timer);
+  clearInterval(spawnTimer);
+}
+
+/* Spawn target */
+function spawnTarget() {
+  if (!running) return;
+
+  const target = document.createElement("div");
+  target.classList.add("target");
+
+  const size = targetSize;
+  const headshotRadius = size * 0.25;
+
+  let x = Math.random() * (gameArea.clientWidth - size);
+  let y = Math.random() * (gameArea.clientHeight - size);
+
+  let vx = (Math.random() * 2 - 1) * targetSpeed;
+  let vy = (Math.random() * 2 - 1) * targetSpeed;
+  if (vx === 0 && vy === 0) vx = targetSpeed;
+
+  target.style.width = size + "px";
+  target.style.height = size + "px";
+  target.style.left = x + "px";
+  target.style.top = y + "px";
+  target.style.background =
+    `radial-gradient(circle at center, #ffffff 0, #ffffff ${headshotRadius}px, #ff4444 ${headshotRadius}px, #ff4444 100%)`;
+
+  let alive = true;
+
+  function move() {
+    if (!alive || !running) return;
+
+    x += vx;
+    y += vy;
+
+    if (x <= 0 || x + size >= gameArea.clientWidth) vx *= -1;
+    if (y <= 0 || y + size >= gameArea.clientHeight) vy *= -1;
+
+    target.style.left = x + "px";
+    target.style.top = y + "px";
+
+    requestAnimationFrame(move);
+  }
+
+  requestAnimationFrame(move);
+
+  target.addEventListener("click", (e) => {
+    if (!alive || !running) return;
+    e.stopPropagation();
+
+    alive = false;
+    target.remove();
+
+    const rect = target.getBoundingClientRect();
+    const cx = rect.left + rect.width / 2;
+    const cy = rect.top + rect.height / 2;
+    const dx = e.clientX - cx;
+    const dy = e.clientY - cy;
+    const dist = Math.sqrt(dx * dx + dy * dy);
+
+    let headshot = dist <= headshotRadius;
+    hits += headshot ? 2 : 1;
+
+    totalShots++;
+    hitsSpan.textContent = hits;
+
+    playHitSound(headshot);
+    updateAccuracyAndRank();
+
+    if (hits >= neededHits) {
+      endLevel(true, headshot ? "Level cleared with style." : "Level cleared.");
+    }
+  });
+
+  gameArea.appendChild(target);
+
+  setTimeout(() => {
+    if (alive && gameArea.contains(target)) {
+      alive = false;
+      target.remove();
+      misses++;
+      totalShots++;
+      missesSpan.textContent = misses;
+      playMissSound();
+      updateAccuracyAndRank();
+
+      if (misses > missLimit) {
+        endLevel(false, "Too many misses.");
+      }
+    }
+  }, spawnRate * 1.5);
+}
+
+/* End level */
+function endLevel(success, reason) {
+  if (!running) return;
+
+  running = false;
+  clearTimers();
+
+  const targets = Array.from(document.querySelectorAll(".target"));
+  targets.forEach(t => t.remove());
+
+  if (success) {
+    message.textContent = reason || "Level cleared.";
+    if (level >= 20) {
+      message.textContent += " You beat all 20 levels.";
+      restartBtn.style.display = "inline-block";
+    } else {
+      nextBtn.style.display = "inline-block";
+    }
+  } else {
+    message.textContent = reason || "You failed the level.";
+    startBtn.textContent = "Retry Level " + level;
+    startBtn.style.display = "inline-block";
+  }
+}
+
+/* Crosshair movement */
+gameArea.addEventListener("mousemove", (e) => {
+  const rect = gameArea.getBoundingClientRect();
+  const x = e.clientX - rect.left;
+  const y = e.clientY - rect.top;
+  drawCrosshair(x, y);
+});
+
+/* Miss click */
+gameArea.addEventListener("click", (e) => {
+  if (!running) return;
+  if (e.target === gameArea || e.target === crosshairCanvas) {
+    misses++;
+    totalShots++;
+    missesSpan.textContent = misses;
+    playMissSound();
+    updateAccuracyAndRank();
+
+    if (misses > missLimit) {
+      endLevel(false, "Too many misses.");
+    }
+  }
+});
+
+/* Buttons */
+startBtn.onclick = () => {
+  startBtn.style.display = "none";
+  level = level || 1;
+  startLevel();
+};
+
+nextBtn.onclick = () => {
+  level++;
+  startBtn.style.display = "none";
+  nextBtn.style.display = "none";
+  startLevel();
+};
+
+restartBtn.onclick = () => {
+  level = 1;
+  startBtn.textContent = "Start Game";
+  startBtn.style.display = "inline-block";
+  restartBtn.style.display = "none";
+  message.textContent = "";
+};
+
+/* Init crosshair */
+(function initCrosshair() {
+  const rect = gameArea.getBoundingClientRect();
+  const x = rect.width / 2;
+  const y = rect.height / 2;
+  drawCrosshair(x, y);
+})();
+</script>
+
+</body>
+</html>
